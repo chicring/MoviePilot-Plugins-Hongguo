@@ -542,6 +542,22 @@ class Syncer:
             new = new[: max(0, self.s.total_limit - len(series))]
         new = prio + new
         self.log(f"榜单共 {len(candidates)} 部，已入库 {len(series)} 部，本次新增 {len(new)} 部")
+        # 优先入库的剧最先处理：没入库的先入库，入库了但没下完的先续传
+        prio_ids = {str(x) for x in self.s.priority}
+        for sid, cat in prio:
+            if self.stop.is_set():
+                break
+            if sid not in series:
+                self._add_new(sid, cat, series)
+        prio_family = set(prio_ids)
+        for sid in prio_ids:
+            prio_family.update((series.get(sid) or {}).get("siblings") or [])
+        if self.s.update_existing:
+            for sid, meta in list(series.items()):
+                if self.stop.is_set():
+                    break
+                if sid in prio_family:
+                    self._update_one(meta)
         if self.s.all_seasons:
             # 上次中断时可能有同系列的季还没登记，补上
             for sid, meta in list(series.items()):
@@ -556,57 +572,63 @@ class Syncer:
                     series[sib] = m
                     self.save(self.state)
         if self.s.update_existing:
-            for sid, meta in list(series.items()):
+            for sid, meta in sorted(series.items(), key=lambda kv: kv[0] not in prio_family):
                 if self.stop.is_set():
                     break
-                if meta.get("updated") and meta.get("added_run") == self.state.get("run_id"):
-                    continue
-                if meta.get("status") == 1 and meta.get("landscape") \
-                        and len(meta.get("done") or []) >= (meta.get("episode_count") or 1):
-                    continue
-                try:
-                    n = self.sync_series(meta)
-                except OhgError as e:
-                    self.log(f"{meta['title']} 更新失败：{e}")
-                    continue
-                if n:
-                    self.log(f"更新 {meta['show']} 第{meta['season']}季：+{n} 集")
-                    self._history(meta, n)
-                self.save(self.state)
+                self._update_one(meta)
         for sid, cat in new:
             if self.stop.is_set():
                 break
             if sid in series:
                 continue
-            try:
-                meta = self.resolve(sid, cat)
-            except OhgError as e:
-                self.log(f"{sid} 取详情失败：{e}")
-                continue
-            batch = [meta]
-            if self.s.all_seasons:
-                for sib in meta.get("siblings") or []:
-                    if sib in series or self.stop.is_set():
-                        continue
-                    try:
-                        batch.append(self.resolve(sib, meta["category"]))
-                    except OhgError as e:
-                        self.log(f"{meta['show']} 其他季 {sib} 取详情失败：{e}")
-            for m in batch:
-                if self.stop.is_set():
-                    break
-                m["show_dir"] = meta["show_dir"]
-                m["added_run"] = self.state["run_id"]
-                series[m["id"]] = m
-                self.stats["new_series"] += 1
-                n = self.sync_series(m)
-                self.log(f"入库 {m['show']} 第{m['season']}季：{n} 集 → {self.season_dir(m)}")
-                self._history(m, n)
-                self.save(self.state)
+            self._add_new(sid, cat, series)
         self.state["last_run"] = time.strftime("%Y-%m-%d %H:%M:%S")
         self.state["last_stats"] = self.stats
         self.save(self.state)
         return self.stats
+
+    def _add_new(self, sid: str, cat, series: dict) -> None:
+        try:
+            meta = self.resolve(sid, cat)
+        except OhgError as e:
+            self.log(f"{sid} 取详情失败：{e}")
+            return
+        batch = [meta]
+        if self.s.all_seasons:
+            for sib in meta.get("siblings") or []:
+                if sib in series or self.stop.is_set():
+                    continue
+                try:
+                    batch.append(self.resolve(sib, meta["category"]))
+                except OhgError as e:
+                    self.log(f"{meta['show']} 其他季 {sib} 取详情失败：{e}")
+        for m in batch:
+            if self.stop.is_set():
+                break
+            m["show_dir"] = meta["show_dir"]
+            m["added_run"] = self.state["run_id"]
+            series[m["id"]] = m
+            self.stats["new_series"] += 1
+            n = self.sync_series(m)
+            self.log(f"入库 {m['show']} 第{m['season']}季：{n} 集 → {self.season_dir(m)}")
+            self._history(m, n)
+            self.save(self.state)
+
+    def _update_one(self, meta: dict) -> None:
+        if meta.get("updated") and meta.get("added_run") == self.state.get("run_id"):
+            return
+        if meta.get("status") == 1 and meta.get("landscape") \
+                and len(meta.get("done") or []) >= (meta.get("episode_count") or 1):
+            return
+        try:
+            n = self.sync_series(meta)
+        except OhgError as e:
+            self.log(f"{meta['title']} 更新失败：{e}")
+            return
+        if n:
+            self.log(f"更新 {meta['show']} 第{meta['season']}季：+{n} 集")
+            self._history(meta, n)
+        self.save(self.state)
 
     def _history(self, meta: dict, n: int) -> None:
         h = self.state["history"]
