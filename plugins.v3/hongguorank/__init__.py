@@ -72,7 +72,7 @@ class HongguoRank(_PluginBase):
     plugin_name = "红果榜单入库"
     plugin_desc = "按红果短剧榜单下载最高画质并解密，写入 115/本地存储并生成 NFO，只增不删、定时补新集。"
     plugin_icon = "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/main/icons/Moviepilot_A.png"
-    plugin_version = "1.0.4"
+    plugin_version = "1.0.5"
     plugin_author = "chicring"
     author_url = "https://github.com/chicring"
     plugin_config_prefix = "hongguorank_"
