@@ -72,7 +72,7 @@ class HongguoRank(_PluginBase):
     plugin_name = "红果榜单入库"
     plugin_desc = "按红果短剧榜单下载最高画质并解密，写入 115/本地存储并生成 NFO，只增不删、定时补新集。"
     plugin_icon = "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/main/icons/Moviepilot_A.png"
-    plugin_version = "1.0.3"
+    plugin_version = "1.0.4"
     plugin_author = "chicring"
     author_url = "https://github.com/chicring"
     plugin_config_prefix = "hongguorank_"
@@ -224,6 +224,7 @@ class HongguoRank(_PluginBase):
 
     # ---------------- 主任务 ----------------
     def sync(self) -> None:
+        entries_before = None
         if not _run_lock.acquire(blocking=False):
             logger.info("【红果榜单】上一次同步还在运行，跳过")
             return
@@ -236,6 +237,7 @@ class HongguoRank(_PluginBase):
                       signer_url=(self._cfg.get("signer_url") or "").strip(),
                       signer_token=(self._cfg.get("signer_token") or "").strip())
             state = self.get_data("state") or {}
+            entries_before = self._priority_entries()
             settings = self._settings()
             settings.priority = self._priority_ids(ohg)
             syncer = Syncer(ohg, MPUploader(self._storage), settings, state,
@@ -247,9 +249,20 @@ class HongguoRank(_PluginBase):
                 self.post_message(mtype=MessageType.Plugin, title="【红果榜单入库】",
                                   text=f"新增 {stats['new_series']} 部，上传 {stats['episodes']} 集，失败 {stats['failed']} 集")
         except Exception as e:  # noqa: BLE001
+            entries_before = None
             logger.error(f"【红果榜单】运行出错：{e}", exc_info=True)
         finally:
             _run_lock.release()
+        # 运行期间改了「优先入库」：那次保存触发的任务会被调度器跳过，这里补跑一轮
+        try:
+            if entries_before is not None and self._enabled and not self._stop.is_set():
+                added = [e for e in self._priority_entries() if e not in entries_before]
+                if added:
+                    logger.info(f"【红果榜单】运行期间新增优先入库 {len(added)} 项，30 秒后补跑")
+                    scheduler_sdk.add_plugin_once_job(self.__class__.__name__, "run_once", self.sync,
+                                                      "红果榜单入库：处理优先入库", delay_seconds=30)
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"【红果榜单】补跑优先入库失败：{e}")
 
     # ---------------- 页面 ----------------
     def get_form(self) -> tuple[list[dict], dict[str, Any]]:
